@@ -1,0 +1,3 @@
+^daily-cloudcode-pa\.googleapis\.com$
+^oauth2\.googleapis\.com$
+^www\.googleapis\.com$

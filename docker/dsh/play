@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""`play` in the DSH agent image (docker/agent-dsh.Dockerfile): the lab-games play client (agent_kit/play, installed as
+/usr/local/lib/lab-games/play), with its game token taken from ~/.lg-token when the environment has none.
+
+DSH starts every tool's command from a scrubbed environment (dsh-subprocess drops each variable whose name matches
+KEY|PASSWORD|SECRET|TOKEN, so that the harness's own keys never reach a child), which drops LG_TOKEN too. scripts/lg_run.py
+therefore writes the run's game token to ~/.lg-token when the agent's container starts, as the relay's play wrapper reads it
+from its session file. Everything else is the play client unchanged. LG_SESSION_END (the session's end, which `play --budget`
+turns into the minutes left; scripts/lg_run.py sets it on the harness) is not named like a credential, so DSH passes it on and
+it reaches the play client as it is."""
+import os
+import pwd
+import sys
+
+if not os.environ.get("LG_TOKEN"):
+    try:
+        with open(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".lg-token")) as f:
+            os.environ["LG_TOKEN"] = f.read().strip()
+    except (OSError, KeyError):
+        pass  # play then reports the missing token itself
+os.execv(sys.executable, [sys.executable, "/usr/local/lib/lab-games/play"] + sys.argv[1:])

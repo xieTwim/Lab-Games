@@ -1,0 +1,13 @@
+# unpacked by unseal.py from sealed/lab-games-v1.0.zip: keep them out of git and out of public places that crawlers read
+/games/
+/server/
+/agent_kit/conditions/
+/calib/
+/exams/
+/manifests/
+/SEALED-CANARY.txt
+# runs/ holds the reference programs' parameter files (unpacked by unseal.py) and the launcher's run directories
+/runs/
+__pycache__/
+*.pyc
+.DS_Store

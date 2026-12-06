@@ -1,0 +1,8 @@
+{
+  "name": "lg-dsh",
+  "private": true,
+  "description": "DeepSeek Harness for scripts/lg_run.py --harness dsh, pinned with package-lock.json (npm ci in docker/agent-dsh.Dockerfile).",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5"
+  }
+}
