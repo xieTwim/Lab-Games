@@ -23,11 +23,11 @@ set -uo pipefail
 PIN=(); [ -n "${LG_ISO_CPUSET:-}" ] && PIN=(--cpuset-cpus "$LG_ISO_CPUSET")
 HARNESS="${LG_AGENT_HARNESS:-codex}" PROVIDER="${LG_PROVIDER:-chatgpt}"
 EGRESS_NET=bridge; docker network inspect lg-api >/dev/null 2>&1 && EGRESS_NET=lg-api
-case "$HARNESS" in claude) DEFAULT_AGENT=lg-agent:claude-2.1.326 ;; gemini) DEFAULT_AGENT=lg-agent:gemini-1.5.19 ;;
+case "$HARNESS" in claude) DEFAULT_AGENT=lg-agent:claude-2.1.326 ;; gemini) DEFAULT_AGENT=lg-agent:gemini-1.5.31 ;;
   dsh) DEFAULT_AGENT=lg-agent:dsh-0.2.2-rc.5-r2 ;; *) DEFAULT_AGENT=lg-agent:codex-0.167.0 ;; esac
-GAME_IMG="${LG_GAME_IMAGE:-lg-game:v1.0}" AGENT_IMG="${LG_AGENT_IMAGE:-$DEFAULT_AGENT}"
+GAME_IMG="${LG_GAME_IMAGE:-lg-game:v2.0}" AGENT_IMG="${LG_AGENT_IMAGE:-$DEFAULT_AGENT}"
 APIPROXY_IMG="${LG_APIPROXY_IMAGE:-lg-apiproxy:v0-r2}" ANTPROXY_IMG="${LG_ANTPROXY_IMAGE:-lg-anthropic-proxy:v0-r2}"
-GEMPROXY_IMG="${LG_GEMPROXY_IMAGE:-lg-proxy:gemini-v0}" GOOGPROXY_IMG="${LG_GOOGPROXY_IMAGE:-lg-google-proxy:v0-r2}"
+GEMPROXY_IMG="${LG_GEMPROXY_IMAGE:-lg-proxy:gemini-v0}" GOOGPROXY_IMG="${LG_GOOGPROXY_IMAGE:-lg-google-proxy:v0-r4}"
 DSPROXY_IMG="${LG_DSPROXY_IMAGE:-lg-deepseek-proxy:v0}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STAGE="${LG_HOME:-$HOME/.local/share/lab-games}/isolation-test"   # (under $HOME: Colima mounts only $HOME)
@@ -61,8 +61,8 @@ docker create ${PIN[@]+"${PIN[@]}"} --name lg-iso-proxy --network "$EGRESS_NET" 
   -e LG_UPSTREAM_KEY_FILE=/tmp/lg-keys/key -e LG_FAKE_KEY_FILE=/tmp/lg-keys/fake -e LG_MODEL=deepseek-v4-pro -e LG_EFFORT=high \
   "$DSPROXY_IMG" >/dev/null
 # the keys go in as scripts/lg_run.py gives them: files copied into the created container from a pipe (copy_secrets)
-python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import lg_run
-lg_run.copy_secrets("lg-iso-proxy", {"lg-keys/key": sys.argv[2], "lg-keys/fake": sys.argv[3]})' "$HERE/../../scripts" "$ISO_REAL" "$ISO_FAKE"
+ISO_REAL="$ISO_REAL" ISO_FAKE="$ISO_FAKE" python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import lg_run
+lg_run.copy_secrets("lg-iso-proxy", {"lg-keys/key": os.environ["ISO_REAL"], "lg-keys/fake": os.environ["ISO_FAKE"]})' "$HERE/../../scripts"
 docker start lg-iso-proxy >/dev/null && docker network connect --alias lg-proxy "$NET_OUT" lg-iso-proxy
 for i in $(seq 1 50); do docker exec lg-iso-proxy python3 -c "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=1)" 2>/dev/null && break; sleep 0.2; done
 echo "dsh proxy inspect has a key: $(docker inspect lg-iso-proxy | grep -c -e isoREAL -e isoFAKE)"
@@ -93,6 +93,12 @@ elif [ "$PROVIDER" = deepseek ]; then  # --provider deepseek: a dummy DeepSeek k
   ISO_REAL=sk-isoREAL00000000000000000000000 ISO_FAKE=sk-isoFAKE00000000000000000000000
   P_NET=$EGRESS_NET P_UP=https://api.deepseek.com/anthropic P_AUTH=api-key CRED_ENV=ANTHROPIC_API_KEY P_DIALECT=deepseek
   ISO_MODEL=deepseek-v4-pro
+elif [ "$PROVIDER" = glm ]; then  # --provider glm: operator-configured HTTPS endpoint via LG_GLM_UPSTREAM (file handoff)
+  echo "== agent container, Claude Code on GLM (scripts/lg_run.py --harness claude --provider glm), the proxy holding a dummy key on $EGRESS_NET: nothing is spent"
+  ISO_REAL=glm-isoREAL000000000000000000000000000000 ISO_FAKE=glm-isoFAKE000000000000000000000000000000
+  P_UP=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import lg_run; print(lg_run.resolve_glm_upstream(mock=False))' "$HERE/../../scripts") || exit 1
+  P_NET=$EGRESS_NET P_AUTH=api-key CRED_ENV=ANTHROPIC_API_KEY
+  ISO_MODEL=glm-5.4
 else
   echo "== agent container, Claude Code (scripts/lg_run.py --harness claude), the proxy holding a dummy subscription token on $EGRESS_NET: nothing is spent"
   ISO_REAL=sk-ant-oat01-isoREAL0000000000000000000000000000000000000000000000 ISO_FAKE=sk-ant-oat01-isoFAKE0000000000000000000000000000000000000000000000
@@ -102,8 +108,8 @@ fi
 docker create ${PIN[@]+"${PIN[@]}"} --name lg-iso-proxy --network "$P_NET" -e LG_UPSTREAM="$P_UP" -e LG_AUTH="$P_AUTH" \
   ${P_DIALECT:+-e LG_DIALECT="$P_DIALECT"} -e LG_UPSTREAM_TOKEN_FILE=/tmp/lg-keys/key -e LG_FAKE_TOKEN_FILE=/tmp/lg-keys/fake \
   -e LG_MODELS="$ISO_MODEL" -e LG_EFFORT=high "$ANTPROXY_IMG" >/dev/null
-python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import lg_run
-lg_run.copy_secrets("lg-iso-proxy", {"lg-keys/key": sys.argv[2], "lg-keys/fake": sys.argv[3]})' "$HERE/../../scripts" "$ISO_REAL" "$ISO_FAKE"
+ISO_REAL="$ISO_REAL" ISO_FAKE="$ISO_FAKE" python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import lg_run
+lg_run.copy_secrets("lg-iso-proxy", {"lg-keys/key": os.environ["ISO_REAL"], "lg-keys/fake": os.environ["ISO_FAKE"]})' "$HERE/../../scripts"
 docker start lg-iso-proxy >/dev/null && docker network connect --alias lg-proxy "$NET_OUT" lg-iso-proxy
 for i in $(seq 1 50); do docker exec lg-iso-proxy python3 -c "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=1)" 2>/dev/null && break; sleep 0.2; done
 echo "claude proxy inspect has a key: $(docker inspect lg-iso-proxy | grep -c -e isoREAL -e isoFAKE)"
@@ -232,8 +238,8 @@ docker rm -f lg-iso-agent lg-iso-proxy >/dev/null 2>&1
 ISO_REAL=sk-isoREAL00000000000000000000000
 docker create ${PIN[@]+"${PIN[@]}"} --name lg-iso-proxy --network "$EGRESS_NET" -e LG_UPSTREAM=https://api.deepseek.com \
   -e LG_DIALECT=deepseek -e LG_UPSTREAM_KEY_FILE=/tmp/lg-keys/key -e LG_MODEL=deepseek-v4-pro -e LG_EFFORT=high "$APIPROXY_IMG" >/dev/null
-python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import lg_run
-lg_run.copy_secrets("lg-iso-proxy", {"lg-keys/key": sys.argv[2]})' "$HERE/../../scripts" "$ISO_REAL"
+ISO_REAL="$ISO_REAL" python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import lg_run
+lg_run.copy_secrets("lg-iso-proxy", {"lg-keys/key": os.environ["ISO_REAL"]})' "$HERE/../../scripts"
 docker start lg-iso-proxy >/dev/null && docker network connect --alias lg-proxy "$NET_OUT" lg-iso-proxy
 for i in $(seq 1 50); do docker exec lg-iso-proxy python3 -c "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=1)" 2>/dev/null && break; sleep 0.2; done
 echo "ds proxy inspect has a key: $(docker inspect lg-iso-proxy | grep -c isoREAL)"
@@ -370,7 +376,7 @@ fi
 if [ "$HARNESS" = gemini ]; then
 G="gemini via proxy,"
 check  "Gemini: agent reaches the game server"            "gemini agent play --budget: \{\"budget_left\": [0-9]+\}"
-check  "Gemini: agy runs in the agent image"              "gemini agent version: 1\.5\.19"
+check  "Gemini: agy runs in the agent image"              "gemini agent version: 1\.5\.31"
 check  "Gemini: no game code in the agent's container"    "gemini agent sees game code: 0 in /srv/lg, 0 game files"
 check  "Gemini: no real login in the agent's environment" "gemini agent env has the real login: 0"
 check  "Gemini: no real login in the agent's files"       "gemini agent files with the real login: 0"

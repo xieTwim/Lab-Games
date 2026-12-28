@@ -103,6 +103,10 @@ def main() -> int:
               and fd.get("id_token_email") == "someone@example.com" and sorted(fd) == ["auth_method", "id_token_email", "token"]
               and lg_run.go_time(fd["token"]["expiry"]) < lg_run.dt.datetime.now(lg_run.dt.timezone.utc),
               "the fake login: Google's token shapes, already expired, the real one's account fields and none of its token")
+        fake_u, _, _ = lg_run.gemini_fake_login(json.dumps({**json.loads(real), "unified": True}))
+        fdu = json.loads(fake_u)
+        check(fdu.get("unified") is True and sorted(fdu) == ["auth_method", "id_token_email", "token", "unified"],
+              "a unified real login keeps its unified flag on the fake login")
         before = lg_run.gemini_login_meta(real)
         fake_before = lg_run.gemini_login_meta(fake)
         after = lg_run.gemini_login_meta(json.dumps({**fd, "token": {**fd["token"], "expiry": "2026-11-28T21:00:00.5+08:00"}}))

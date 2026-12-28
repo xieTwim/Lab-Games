@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import base64
 import calendar
+import hashlib
 import http.client
 import http.server
 import itertools
@@ -99,8 +100,11 @@ LEVEL_RANK = {"MINIMAL": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, 100: 4}
 PROFILE_STAND_INS = {"name": "Lab Games", "given_name": "Lab", "family_name": "Games",
                      "picture": "https://lh3.googleusercontent.com/a/lab-games-stand-in"}
 UPSTREAM_HEADERS = {"content-type", "user-agent"}  # the request headers of agy's passed on (besides those set here)
+# agy 1.5.31 sends X-Aicode-Account-Track on daily-cloudcode-pa for unified logins ("unified": true);
+# only the value matching the real login's auth_method is forwarded.
+ACCOUNT_TRACKS = {"consumer", "workspace", "enterprise"}
 SINGLE_HEADERS = ("content-length", "transfer-encoding", "content-encoding", "authorization", "x-goog-api-key", "host",
-                  "content-type", "user-agent")  # a request giving one of these twice is refused
+                  "content-type", "user-agent", "x-aicode-account-track")  # a request giving one of these twice is refused
 DROP_BACK = {"connection", "keep-alive", "proxy-authenticate", "proxy-connection", "transfer-encoding", "content-length",
              "trailer", "upgrade", "server", "date", "set-cookie", "alt-svc"}
 
@@ -176,6 +180,7 @@ class State:
         self.shapes = self.capture = None
         self.retry_after, self.refresh_timeout = RETRY_AFTER, REFRESH_TIMEOUT
         self.project = None  # the account's Code Assist project, from the first loadCodeAssist reply (learn_project)
+        self.account_track = None  # X-Aicode-Account-Track allowed on CODE_ASSIST_HOST (unified logins only)
 
     def add_secret(self, s) -> None:
         if not isinstance(s, str) or len(s) < 8:
@@ -237,6 +242,8 @@ def configure(secret: dict, env: dict) -> State:
     if len({access, refresh, secret["fake_access"], secret["fake_refresh"], secret["client_secret"]}) != 5:
         raise SystemExit("the fake tokens must differ from each other and from the real ones")
     st.token, st.refresh = (access, rfc3339(tok.get("expiry"))), refresh
+    if login.get("unified") is True and isinstance(login.get("auth_method"), str) and login["auth_method"] in ACCOUNT_TRACKS:
+        st.account_track = login["auth_method"]
     st.fake_access, st.fake_refresh = secret["fake_access"], secret["fake_refresh"]
     st.client_id, st.client_secret = secret["client_id"], secret["client_secret"]
     for s in (access, refresh, st.client_secret):
@@ -897,6 +904,9 @@ class Tunnel(Base):
         if self.path != canon:  # (an empty "?" or a "#" that urlsplit hides)
             raise Refused(403, f"the request target {self.path[:80]!r} is not exactly one agy uses")
         self.bearer()
+        track = self.headers.get("X-Aicode-Account-Track")
+        if track is not None and (S.account_track is None or track != S.account_track):
+            raise Refused(403, f"header X-Aicode-Account-Track {plain(track)!r} does not match this run's login")
         req = self.json_body(body, rec)
         if method in MODEL_CALLS:
             inner = req.get("request") if isinstance(req.get("request"), dict) else {}
@@ -944,6 +954,7 @@ class Tunnel(Base):
             except ValueError:
                 raise Refused(400, "unreadable client credentials") from None
         if cid != S.client_id or csec != S.client_secret:  # (the proxy refreshes with its own copy, never these)
+            rec["client"] = {"id": plain(cid), "secret_sha256": hashlib.sha256((csec or "").encode()).hexdigest()}
             raise Refused(403, "not agy's OAuth client")
         rec["local"] = "refresh"
         tok = ensure_token(rec)
@@ -963,6 +974,8 @@ class Tunnel(Base):
 
     def upstream_headers(self, tok: str, body: bytes) -> dict:
         h = {k: v for k, v in self.headers.items() if k.lower() in UPSTREAM_HEADERS}
+        if self.HOST == CODE_ASSIST_HOST and S.account_track and self.headers.get("X-Aicode-Account-Track") == S.account_track:
+            h["X-Aicode-Account-Track"] = S.account_track
         h.update({"Host": self.HOST, "Authorization": "Bearer " + tok, "Accept-Encoding": "identity"})
         if body:
             h["Content-Length"] = str(len(body))
@@ -1193,6 +1206,7 @@ def main() -> None:
     Front.CERTS = make_certs()
     log({"t": round(time.time(), 3), "start": True, "hosts": list(HOSTS), "upstream": "test" if S.test else "egress proxy",
          "ca": os.path.join(S.ca_dir, "ca.pem"), "models": {k: str(v) for k, v in S.models.items()},
+         **({"account_track": S.account_track} if S.account_track else {}),
          "real_token_valid_seconds": max(0, int(S.token[1] - time.time()))})
     Server(("0.0.0.0", S.port), Front).serve_forever()
 

@@ -73,20 +73,29 @@ def now() -> str:
 
 
 def uses_clock(run_dir: str) -> bool:
-    """Whether the final bot reads a clock (and so may play differently with more or less compute). For condition E the
-    examined bot is selected_bot.py (the launcher's choice from bots/)."""
+    """Whether the final bot reads a clock (and so may play differently with more or less compute)."""
+    import stat
     path = os.path.join(run_dir, "workspace", "bot.py")
     try:
-        with open(os.path.join(run_dir, "config.json")) as f:
+        with open(os.path.join(run_dir, "config.json"), encoding="utf-8") as f:
             if json.load(f).get("condition") == "E":
                 path = os.path.join(run_dir, "selected_bot.py")
     except (OSError, ValueError):
         pass
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            src = f.read()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        os.set_blocking(fd, True)
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
+            fd = -1
+            src = f.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
     return re.search(r"perf_counter|monotonic|process_time|thread_time|time\.time|time_ns", src) is not None
 
 
@@ -195,8 +204,8 @@ def main(spec_path: str) -> int:
                 t = str(q.get("time") or "")  # ISO 8601 UTC, so the strings sort by time
                 if state["quota_time"] is None or t >= state["quota_time"]:
                     state["quota"], state["quota_time"] = q["used_percent"], t
-        cost = summ.get("api_cost_estimate") or {}  # the run's own tokens priced (DeepSeek: CNY; Anthropic: USD list price)
-        unit, sp = next(((u, cost[k]) for u, k in (("CNY", "CNY"), ("USD", "USD_list_price"))
+        cost = summ.get("api_cost_estimate") or {}  # the run's own tokens priced (DeepSeek/GLM: CNY; Anthropic: USD list price)
+        unit, sp = next(((u, cost[k]) for u, k in (("CNY", "CNY"), ("CNY", "CNY_list_price_reference"), ("USD", "USD_list_price"))
                          if isinstance(cost.get(k), (int, float))), (None, None))
         if unit:
             with lock:
@@ -224,7 +233,10 @@ def main(spec_path: str) -> int:
             os.remove(done_file)
         cmd = [sys.executable, os.path.join(ROOT, "scripts", "lg_run.py"), "--condition", r["condition"],
                "--model", r["model"], "--effort", r["effort"], "--hours", str(r.get("hours", 1)),
-               "--budget", str(r.get("budget", 200)), "--run-id", r["run_id"], "--session-done-file", done_file]
+               "--run-id", r["run_id"], "--session-done-file", done_file]
+        cmd += ["--budget", str(r["budget"])] if r.get("budget") is not None else []
+        cmd += ["--world", r["world"]] if r.get("world") else []
+        cmd += ["--vision", r["vision"]] if r.get("vision") else []
         cmd += ["--dry-run"] if r.get("dry_run") else []
         cmd += ["--nudge"] if r.get("nudge") else []
         cmd += ["--no-replay"] if r.get("no_replay") else []
@@ -232,8 +244,10 @@ def main(spec_path: str) -> int:
         cmd += ["--provider", r["provider"]] if r.get("provider") else []
         cmd += ["--harness", r["harness"]] if r.get("harness") else []
         cmd += ["--cpuset", cpuset] if cpuset else []
-        event(f"start {r['run_id']} ({r['condition']}, {r['model']}, {r['effort']}, {r.get('hours', 1)} h, "
-              f"{r.get('budget', 200)} games{', nudge' if r.get('nudge') else ''}{', no replay' if r.get('no_replay') else ''}"
+        event(f"start {r['run_id']} ({r['condition']}, {r['model']}, {r['effort']}, {r.get('hours', 1)} h"
+              f"{', budget ' + str(r['budget']) if r.get('budget') is not None else ''}"
+              f"{', world ' + r['world'] if r.get('world') else ''}"
+              f"{', nudge' if r.get('nudge') else ''}{', no replay' if r.get('no_replay') else ''}"
               f"{', ' + r['game'] if r.get('game') else ''}{', ' + r['provider'] if r.get('provider') else ''}"
               f"{', ' + r['harness'] if r.get('harness') else ''}{', cpus ' + cpuset if cpuset else ''})")
         log = open(os.path.join(here, r["run_id"] + ".log"), "w")

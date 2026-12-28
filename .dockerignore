@@ -1,0 +1,15 @@
+.git
+.gitignore
+runs/
+exams/
+sealed/
+assets/
+docs/
+analysis/
+tests/
+calib/
+manifests/
+*.md
+*.txt
+__pycache__/
+*.pyc
